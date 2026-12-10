@@ -4,3 +4,9 @@ hardware/fp-info-cache
 firmware/cmake-build-debug-avr
 firmware/.vscode
 firmware/.idea
+
+# PlatformIO: its build directory, and the VS Code files it writes for each
+# machine (extensions.json is shared)
+.pio/
+.vscode/*
+!.vscode/extensions.json

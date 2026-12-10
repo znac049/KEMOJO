@@ -91,6 +91,43 @@ To obtain a KEMOJO PCB, download these [Gerbers](https://raw.githubusercontent.c
 | Socket             | Socket for U4 |     1 | 14-pin DIP socket                                  | Mouser [737-ICM-314-1-GT-HT](https://www.mouser.com/ProductDetail/737-ICM-314-1-GT-HT)   |
 | Socket             | Socket for X1 |     1 | 8-pin oscillator socket                            | Mouser [535-1108800](https://www.mouser.com/ProductDetail/535-1108800)                   |
 
+## Firmware Documentation
+
+The firmware (in `firmware/`) runs on the ATmega328P, from its 7.3728MHz
+crystal, with no bootloader: it's programmed through the ISP port (J1). It
+talks to the host as an Atari IKBD, at 9600 baud.
+
+### Building with PlatformIO (VS Code)
+
+Open the top of the repository in VS Code with the PlatformIO extension (VS
+Code offers to install it), or use PlatformIO from the command line.
+`platformio.ini` is set up for Arduino as ISP at 19200 baud; for another
+programmer, change `upload_protocol` and `upload_flags` there.
+
+| Command                    | What it does                                          |
+|----------------------------|-------------------------------------------------------|
+| `pio run`                  | Build                                                 |
+| `pio run -t fuses`         | Set the fuses (once, for a new chip)                  |
+| `pio run -t upload`        | Program the firmware                                  |
+| `pio run -e kemojo_debug`  | Build with `DEBUG` on (debug output on GPIO B0-B5)    |
+
+In VS Code, the same are under PlatformIO's Project Tasks (Build, Set Fuses,
+Upload). If more than one serial port is connected, set `upload_port` in
+`platformio.ini` to the programmer's.
+
+### Building with CMake
+
+`firmware/CMakeLists.txt` builds with avr-gcc and the copy of the Arduino core
+in `firmware/lib`:
+
+```
+cmake -S firmware -B build -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain.cmake
+cmake --build build
+```
+
+The `FLASH` target programs the chip and its fuses with avrdude (set
+`AVRDUDE_DIR` and `AVRDUDE_PORT` in `CMakeLists.txt` first).
+
 ## Acknowledgements
 
 This project has initially inspired by the [Atari ST Eiffel 3](http://didier.mequignon.free.fr/eiffel-e.htm)

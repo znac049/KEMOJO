@@ -1,0 +1,9 @@
+{
+    // VS Code offers to install these when the folder is opened
+    "recommendations": [
+        "platformio.platformio-ide"
+    ],
+    "unwantedRecommendations": [
+        "ms-vscode.cpptools-extension-pack"
+    ]
+}
