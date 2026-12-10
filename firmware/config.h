@@ -17,8 +17,6 @@
 #define PS2_MOUSE_DATA_PIN 4     // ATMEGA PIN 6
 #define PS2_KEYBOARD_DATA_PIN 5  // ATMEGA PIN 11
 
-#define PS2_TIMEOUT 2000
-
 #define DEBUG 0
 
 #include "debug.h"

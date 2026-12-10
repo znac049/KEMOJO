@@ -2,9 +2,19 @@
 // Copyright (c) 2023 Daniel Cliche
 // SPDX-License-Identifier: MIT
 
+// Bit-banged PS/2: one byte to or from a device.
+//
+// Every wait has a time limit, so a device that's missing, still running its
+// self-test, or that drops a byte can't hang the firmware. The lines are
+// open-collector: they're pulled low, or let go (pulled up), never driven high.
+
 #include "ps2.h"
 #include "Arduino.h"
 #include "config.h"
+
+// The device clocks at 10-16.7kHz, so no clock edge is more than about 100us
+// after the last one: a few ms is plenty for the edges within a byte.
+#define PS2_BIT_TIMEOUT_MS 3
 
 void ps2_pull_low(const int pin)
 {
@@ -17,141 +27,147 @@ void ps2_pull_high(const int pin)
     pinMode(pin, INPUT_PULLUP);
 }
 
-void ps2_set_high(const int pin)
+void ps2_release(const int clk_pin, const int data_pin)
 {
-    pinMode(pin, OUTPUT);
-    digitalWrite(pin, HIGH);
+    ps2_pull_high(data_pin);
+    ps2_pull_high(clk_pin);
 }
 
-static void wait_for_pin_low(const int pin)
+// Wait for the pin to be at level: 0 if it got there, 1 if timeout_ms passed first
+static int wait_for_level(const int pin, const int level, const unsigned long timeout_ms)
 {
-    // Just spin while the pin is high
-    while (digitalRead(pin))
-        ;
-}
+    const unsigned long start = millis();
 
-static int wait_for_pin_low_with_timeout(const int pin, const unsigned long timeout)
-{
-    int timed_out = 1;
-    const unsigned long end = millis() + timeout;
-    while (millis() < end) {
-        if (!digitalRead(pin)) {
-            timed_out = 0;
-            break;
+    while (digitalRead(pin) != level) {
+        if ((millis() - start) > timeout_ms) {
+            return 1;
         }
     }
-    return timed_out;
+
+    return 0;
 }
 
-void wait_for_pin_high(const int pin)
+// Wait until either pin is high (the device has let go of the lines)
+static int wait_for_either_pin_high(const int pin1, const int pin2, const unsigned long timeout_ms)
 {
-    // Just spin while the pin is low
-    while (!digitalRead(pin))
-        ;
-}
+    const unsigned long start = millis();
 
-static void wait_for_either_pin_high(const int pin1, const int pin2)
-{
-    while (!digitalRead(pin1) || !digitalRead(pin2))
-        ;
-}
-
-static int wait_for_either_pin_high_with_timeout(const int pin1, const int pin2, const unsigned long timeout)
-{
-    int timed_out = 1;
-    const unsigned long end = millis() + timeout;
-    while (millis() < end) {
-        if (digitalRead(pin1) || digitalRead(pin2)) {
-            timed_out = 0;
-            break;
+    while (!digitalRead(pin1) && !digitalRead(pin2)) {
+        if ((millis() - start) > timeout_ms) {
+            return 1;
         }
     }
-    return timed_out;
+
+    return 0;
 }
 
-static int wait_for_pin_high_with_timeout(const int pin, const unsigned long timeout)
+// One bit from the device: it's valid while the clock is low
+static int read_bit(const int clk_pin, const int data_pin, uint8_t *bit)
 {
-    int timed_out = 1;
-    const unsigned long end = millis() + timeout;
-    while (millis() < end) {
-        if (digitalRead(pin)) {
-            timed_out = 0;
-            break;
-        }
-    }
-    return timed_out;
-}
-
-static int ps2_read_bit(const int clk_pin, const int data_pin)
-{
-    wait_for_pin_low(clk_pin);
-    const int bit = digitalRead(data_pin);
+    if (wait_for_level(clk_pin, LOW, PS2_BIT_TIMEOUT_MS)) return 1;
+    *bit = digitalRead(data_pin) ? 1 : 0;
 #if DEBUG
     pulse_pin(PS2_TEST_PIN);
 #endif
-    wait_for_pin_high(clk_pin);
-    return bit;
+    return wait_for_level(clk_pin, HIGH, PS2_BIT_TIMEOUT_MS);
 }
 
-uint8_t ps2_read_byte(const int clk_pin, const int data_pin)
+/*
+ * Read a byte from the device, waiting up to timeout_ms for it to start.
+ * Returns PS2_OK and the byte, with the clock held low so the device holds
+ * on to anything else it has to send; or PS2_ERR_TIMEOUT or PS2_ERR_PARITY, with the
+ * lines let go.
+ */
+int ps2_read_byte_with_timeout(const int clk_pin, const int data_pin, uint8_t *byte,
+                               const unsigned long timeout_ms)
 {
-    uint8_t data = 0;
-    ps2_pull_high(clk_pin);
-    ps2_pull_high(data_pin);
+    uint8_t data = 0, bit = 0, parity = 1;
+
+    ps2_release(clk_pin, data_pin);
     delayMicroseconds(50);
 
-    wait_for_pin_low(clk_pin);
-    delayMicroseconds(5);
-    wait_for_pin_high(clk_pin);
+    // The start bit
+    if (wait_for_level(clk_pin, LOW, timeout_ms)) goto timed_out;
+    if (wait_for_level(clk_pin, HIGH, PS2_BIT_TIMEOUT_MS)) goto timed_out;
 
-    for (int i = 0; i < 8; i++)
-        bitWrite(data, i, ps2_read_bit(clk_pin, data_pin));
-    ps2_read_bit(clk_pin, data_pin);         // parity bit
-    ps2_read_bit(clk_pin, data_pin);         // stop bit
-    ps2_pull_low(clk_pin);
-    return data;
+    for (int i = 0; i < 8; i++) {
+        if (read_bit(clk_pin, data_pin, &bit)) goto timed_out;
+        data |= bit << i;
+        parity ^= bit;
+    }
+
+    if (read_bit(clk_pin, data_pin, &bit)) goto timed_out;     // parity
+    if (bit != parity) {
+        ps2_release(clk_pin, data_pin);
+        return PS2_ERR_PARITY;
+    }
+
+    if (read_bit(clk_pin, data_pin, &bit)) goto timed_out;     // stop
+
+    ps2_pull_low(clk_pin);  // hold the device off until we're ready for more
+    *byte = data;
+    return PS2_OK;
+
+timed_out:
+    ps2_release(clk_pin, data_pin);
+    return PS2_ERR_TIMEOUT;
 }
 
-void ps2_write_byte(int clk_pin, int data_pin, uint8_t data)
+/*
+ * Send a byte to the device, waiting up to timeout_ms for it to start
+ * clocking. Returns PS2_OK with the clock held low (so its reply waits until
+ * we read it, or let go of the lines), or PS2_ERR_TIMEOUT with the lines let go.
+ */
+int ps2_write_byte_with_timeout(const int clk_pin, const int data_pin, uint8_t data,
+                                const unsigned long timeout_ms)
 {
-    char i;
-    char parity = 1;
-    ps2_set_high(data_pin);
-    ps2_set_high(clk_pin);
+    uint8_t parity = 1;
+
+    // Request to send: clock low for at least 100us, then data low, then let go of the clock
+    ps2_release(clk_pin, data_pin);
     delayMicroseconds(300);
     ps2_pull_low(clk_pin);
     delayMicroseconds(300);
     ps2_pull_low(data_pin);
     delayMicroseconds(10);
-    ps2_set_high(clk_pin);             // start bit
-    pinMode(clk_pin, INPUT);
-    wait_for_pin_low(clk_pin);       // wait for mouse to take control of clock
-    // clock is low, and we are clear to send data
-    for (i = 0; i < 8; i++) {
+    ps2_pull_high(clk_pin);             // the start bit (data is low)
+
+    // The device takes the clock (within 15ms, says the spec; longer if it's busy)
+    if (wait_for_level(clk_pin, LOW, timeout_ms)) goto timed_out;
+
+    for (int i = 0; i < 8; i++) {
         if (data & 0x01) {
-            ps2_set_high(data_pin);
+            ps2_pull_high(data_pin);
         } else {
             ps2_pull_low(data_pin);
         }
-        wait_for_pin_high(clk_pin);
-        wait_for_pin_low(clk_pin);
+        if (wait_for_level(clk_pin, HIGH, PS2_BIT_TIMEOUT_MS)) goto timed_out;
+        if (wait_for_level(clk_pin, LOW, PS2_BIT_TIMEOUT_MS)) goto timed_out;
         parity = parity ^ (data & 0x01);
         data >>= 1;
     }
-    // parity
+
+    // Parity
     if (parity) {
-        ps2_set_high(data_pin);
+        ps2_pull_high(data_pin);
     } else {
         ps2_pull_low(data_pin);
     }
-    wait_for_pin_high(clk_pin);
-    wait_for_pin_low(clk_pin);
-    ps2_pull_high(data_pin); // Keyboard with drive DATA for ACK
+    if (wait_for_level(clk_pin, HIGH, PS2_BIT_TIMEOUT_MS)) goto timed_out;
+    if (wait_for_level(clk_pin, LOW, PS2_BIT_TIMEOUT_MS)) goto timed_out;
+
+    // Stop bit: let go of data; the device acknowledges by pulling it low for a clock
+    ps2_pull_high(data_pin);
     delayMicroseconds(50);
-    wait_for_pin_low(clk_pin);
-    wait_for_either_pin_high(clk_pin, data_pin); // wait for mouse to switch modes
-    //ps2_pull_low(clk_pin);
-    pinMode(clk_pin, INPUT_PULLUP);
+    if (wait_for_level(clk_pin, LOW, PS2_BIT_TIMEOUT_MS)) goto timed_out;
+    if (wait_for_either_pin_high(clk_pin, data_pin, PS2_BIT_TIMEOUT_MS)) goto timed_out;
+
+    ps2_pull_low(clk_pin);              // hold its reply until we're ready
+    return PS2_OK;
+
+timed_out:
+    ps2_release(clk_pin, data_pin);
+    return PS2_ERR_TIMEOUT;
 }
 
 #if DEBUG
@@ -168,44 +184,3 @@ void ps2_write_debug_byte(int clk_pin, int data_pin, uint8_t data)
     digitalWrite(PS2_TEST_CS_PIN, HIGH);
 }
 #endif
-
-int ps2_write_byte_with_timeout(const int clk_pin, const int data_pin, uint8_t data, const unsigned long timeout)
-{
-    char i;
-    char parity = 1;
-    ps2_pull_high(data_pin);
-    ps2_pull_high(clk_pin);
-    delayMicroseconds(300);
-    ps2_pull_low(clk_pin);
-    delayMicroseconds(300);
-    ps2_pull_low(data_pin);
-    delayMicroseconds(10);
-    ps2_pull_high(clk_pin);             // start bit
-    if (wait_for_pin_low_with_timeout(clk_pin, timeout)) return 1; // wait for mouse to take control of clock
-    // clock is low, and we are clear to send data
-    for (i = 0; i < 8; i++) {
-        if (data & 0x01) {
-            ps2_pull_high(data_pin);
-        } else {
-            ps2_pull_low(data_pin);
-        }
-        if (wait_for_pin_high_with_timeout(clk_pin, timeout)) return 1;
-        if (wait_for_pin_low_with_timeout(clk_pin, timeout)) return 1;
-        parity = parity ^ (data & 0x01);
-        data >>= 1;
-    }
-    // parity
-    if (parity) {
-        ps2_pull_high(data_pin);
-    } else {
-        ps2_pull_low(data_pin);
-    }
-    if (wait_for_pin_high_with_timeout(clk_pin, timeout)) return 1;
-    if (wait_for_pin_low_with_timeout(clk_pin, timeout)) return 1;
-    ps2_pull_high(data_pin);
-    delayMicroseconds(50);
-    if (wait_for_pin_low_with_timeout(clk_pin, timeout)) return 1;
-    if (wait_for_either_pin_high_with_timeout(clk_pin, data_pin, timeout)) return 1; // wait for mouse to switch modes
-    ps2_pull_low(clk_pin);                       // put a hold on the incoming data
-    return 0; // Did not timeout.
-}

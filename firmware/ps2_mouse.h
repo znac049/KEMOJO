@@ -12,7 +12,8 @@ class PS2Mouse
 public:
     PS2Mouse();
 
-    static void begin(int clk_pin, int data_pin);
+    static void begin(int clk_pin, int data_pin);   // doesn't wait for the mouse
+    static void service();                          // call from the main loop
     static uint8_t read(bool *avail, bool *buffer_overflow);
 };
 

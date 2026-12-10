@@ -13,6 +13,7 @@
 #include "joy.h"
 #include <Arduino.h>
 #include <string.h>
+#include <util/atomic.h>
 
 #define TRACE_IKBD_CMDS 1
 #define TRACE_IKBD_ACIA 2
@@ -244,8 +245,10 @@ static void     IKBD_Boot_ROM ( bool ClearAllRAM )
         ScanCodeState[ i ] = 0;                         /* key is released */
 
     /* Reset our keyboard states and clear key state table */
-    Keyboard.BufferHead = Keyboard.BufferTail = 0;
-    Keyboard.NbBytesInOutputBuffer = 0;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        Keyboard.BufferHead = Keyboard.BufferTail = 0;
+        Keyboard.NbBytesInOutputBuffer = 0;
+    }
     Keyboard.nBytesInInputBuffer = 0;
     Keyboard.PauseOutput = false;
 
@@ -403,13 +406,18 @@ static void	IKBD_Send_Byte_Delay ( const uint8_t Data, int Delay_Cycles )
         return;
     }
 
-    /* Check we have space to add one byte */
-    if ( IKBD_OutputBuffer_CheckFreeCount ( 1 ) ) {
-        /* Add byte to our buffer */
-        Keyboard.Buffer[Keyboard.BufferTail++] = Data;
-        Keyboard.BufferTail &= KEYBOARD_BUFFER_MASK;
-        Keyboard.NbBytesInOutputBuffer++;
-    } else LOG_TRACE(TRACE_IKBD_ACIA, "IKBD buffer is full, can't send 0x%02x!\n", Data );
+    /*
+     * Check we have space to add one byte. (The main loop takes bytes out,
+     * and the timer interrupt adds them, so nothing can come between.)
+     */
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        if ( IKBD_OutputBuffer_CheckFreeCount ( 1 ) ) {
+            /* Add byte to our buffer */
+            Keyboard.Buffer[Keyboard.BufferTail++] = Data;
+            Keyboard.BufferTail &= KEYBOARD_BUFFER_MASK;
+            Keyboard.NbBytesInOutputBuffer++;
+        } else LOG_TRACE(TRACE_IKBD_ACIA, "IKBD buffer is full, can't send 0x%02x!\n", Data );
+    }
 }
 
 /*-----------------------------------------------------------------------*/
