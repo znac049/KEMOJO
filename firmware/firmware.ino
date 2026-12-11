@@ -24,6 +24,8 @@ KEYBOARD_PROCESSOR KeyboardProcessor;
 #define NUM_MAKE_CODES (sizeof(st_make_code_map) / sizeof(st_make_code_map[0]))
 #define NUM_EXTENDED_MAKE_CODES (sizeof(st_extended_make_code_map) / sizeof(st_extended_make_code_map[0]))
 
+#define ST_BREAK 0x46   // Pause/Break: the PC's code for Break (the ST has no such key)
+
 void setup()
 {
   // Configure the debug LED pin as output
@@ -172,7 +174,13 @@ void poll_keyboard()
     }
     else if (code == 0xF0) brk = true;
     else if (code == 0xE0) extended = true;
-    else if (code == 0xE1) pause_bytes = 7;
+    else if (code == 0xE1) {
+      // Pause sends no key-up of its own: down and up now, as the PC's Break ($46,
+      // which the ST doesn't use), as Ctrl-Pause sends through the extended map
+      pause_bytes = 7;
+      IKBD_PressSTKey(ST_BREAK, true);
+      IKBD_PressSTKey(ST_BREAK, false);
+    }
     else if (is_keyboard_reply(code)) {
       brk = false;
       extended = false;
@@ -190,7 +198,8 @@ void poll_keyboard()
 #endif
       // (0: a key the ST doesn't have)
       if (st_scan_code != 0) IKBD_PressSTKey(st_scan_code, !brk);
-      if (brk) {
+      // (Not extended: Ctrl-Pause is E0 7E, which isn't Scroll Lock)
+      if (brk && !extended) {
         uint8_t prev_led = led_state;
         if (code == 0x58) led_state = led_state ^ 0x4; /* toggle caps lock */
         if (code == 0x77) led_state = led_state ^ 0x2; /* toggle num lock */

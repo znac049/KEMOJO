@@ -268,6 +268,6 @@ const char st_extended_make_code_map[] PROGMEM = {
     0, //
     0, //
     73, // Page Up
-    0, //
+    70, // Ctrl-Pause (Break): the PC's Break, $46, as plain Pause sends
     0, //
 };
