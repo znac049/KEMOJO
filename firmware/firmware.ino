@@ -3,6 +3,7 @@
 // Copyright (c) 2023-2024 Daniel Cliche
 // SPDX-License-Identifier: MIT
 
+#include <avr/wdt.h>
 #include "ps2_keyboard.h"
 #include "ps2_mouse.h"
 
@@ -26,8 +27,38 @@ KEYBOARD_PROCESSOR KeyboardProcessor;
 
 #define ST_BREAK 0x46   // Pause/Break: the PC's code for Break (the ST has no such key)
 
+/*
+ * A command's bytes come from the host back to back (about 1 ms apart at
+ * 9600 baud). If one is left half-received for longer than this, it was
+ * line noise (the host's serial port powering up, say) and is dropped, or
+ * it would swallow the next real command - the host's reset - as its
+ * parameters.
+ */
+#define COMMAND_GAP_MS  50
+
+// If loop() stops running for this long, the watchdog resets the ATmega
+#define WATCHDOG        WDTO_1S
+
+static unsigned long last_command_byte_ms;
+
+static void receive_command_byte(unsigned char c)
+{
+  const unsigned long now = millis();
+
+  if ((Keyboard.nBytesInInputBuffer > 0) && ((now - last_command_byte_ms) > COMMAND_GAP_MS)) {
+    Keyboard.nBytesInInputBuffer = 0;
+  }
+  last_command_byte_ms = now;
+
+  IKBD_RunKeyboardCommand(c);
+}
+
 void setup()
 {
+  // After a watchdog reset the watchdog is still on: off until we're going
+  MCUSR = 0;
+  wdt_disable();
+
   // Configure the debug LED pin as output
   pinMode(PIN7, OUTPUT);
   // Configure the Joystick0 multiplexer bit as an output
@@ -57,6 +88,9 @@ void setup()
 #if MOUSE_ENA
   PS2Mouse::begin(PS2_MOUSE_CLK_PIN, PS2_MOUSE_DATA_PIN);
 #endif
+
+  // From here on, a hang (anything that stops loop() running) resets the ATmega
+  wdt_enable(WATCHDOG);
 }
 
 void turn_LED_on()
@@ -260,9 +294,12 @@ void poll_mouse()
 
 void loop() {
   bool avail = false;
+
+  wdt_reset();
+
   // See if there is an incoming command byte.
   const unsigned char c = recv_byte(&avail);
-  if (avail) IKBD_RunKeyboardCommand(c);
+  if (avail) receive_command_byte(c);
   // Get the keyboard and mouse going, if they're not yet
 #if MOUSE_ENA
   PS2Mouse::service();
